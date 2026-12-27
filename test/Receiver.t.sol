@@ -4,13 +4,14 @@ pragma solidity 0.8.26;
 import {Test} from "forge-std/Test.sol";
 import {IERC721Receiver} from "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
-import {MasterScoreboardHook} from "../src/MasterScoreboardHook.sol";
+import {ScoreboardHook} from "../src/MasterScoreboardHook.sol";
+import {RehearsalHook, RehearsalKey} from "../script/DeploySepolia.s.sol";
 import {MockArtRung, MockSoundRung} from "../src/mocks/MockRungs.sol";
 
-contract ReceiverTest is Test, IERC721Receiver {
+contract ReceiverTest is Test, IERC721Receiver, RehearsalKey {
     error ReceiptRefused();
 
-    MasterScoreboardHook internal hook;
+    ScoreboardHook internal hook;
     MockArtRung internal art;
     bytes32 internal constant FIRST = keccak256("first");
     bytes32 internal constant SECOND = keccak256("second");
@@ -19,9 +20,11 @@ contract ReceiverTest is Test, IERC721Receiver {
 
     function setUp() public {
         art = new MockArtRung();
-        hook = new MasterScoreboardHook(address(art), address(new MockSoundRung()));
+        hook = new RehearsalHook(vm.addr(REHEARSAL_KEY), address(art), address(new MockSoundRung()));
         art.mint();
         art.mint();
+        _attest(hook, address(this), 1, 10, FIRST);
+        _attest(hook, address(this), 6, 20, SECOND);
     }
 
     function onERC721Received(address, address, uint256 id, bytes calldata) external returns (bytes4) {

@@ -3,13 +3,15 @@ pragma solidity 0.8.26;
 
 import {Test} from "forge-std/Test.sol";
 import {IERC721Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
-import {MasterScoreboardHook} from "../src/MasterScoreboardHook.sol";
+import {MasterScoreboardHook, ScoreboardHook} from "../src/MasterScoreboardHook.sol";
+import {RehearsalHook, RehearsalKey} from "../script/DeploySepolia.s.sol";
 import {IMasterCounter, MasterCountNFT} from "../src/MasterCountNFT.sol";
 import {HouseCollections} from "../src/HouseCollections.sol";
 import {MockArtRung, MockSoundRung, MockRung} from "../src/mocks/MockRungs.sol";
 
-contract ScoreboardTest is Test {
-    MasterScoreboardHook internal hook;
+/// @dev The hook under test runs the launched code with a key this VM can sign verified runs with.
+contract ScoreboardTest is Test, RehearsalKey {
+    ScoreboardHook internal hook;
     IMasterCounter internal counter;
     MockArtRung internal art;
     MockSoundRung internal sound;
@@ -23,7 +25,7 @@ contract ScoreboardTest is Test {
         bob = makeAddr("Bob");
         art = new MockArtRung();
         sound = new MockSoundRung();
-        hook = new MasterScoreboardHook(address(art), address(sound));
+        hook = new RehearsalHook(vm.addr(REHEARSAL_KEY), address(art), address(sound));
         counter = hook.masterNFT();
     }
 
@@ -32,7 +34,9 @@ contract ScoreboardTest is Test {
         return rung.mint();
     }
 
-    function test_launchIdentityAndEmptyState() public view {
+    function test_launchIdentityAndEmptyState() public {
+        hook = new MasterScoreboardHook(address(art), address(sound));
+        counter = hook.masterNFT();
         assertEq(hook.name(), "Master Scoreboard Counter");
         assertEq(hook.symbol(), "MCOUNT");
         assertEq(hook.MAX_SUPPLY(), 100_000);
@@ -56,8 +60,9 @@ contract ScoreboardTest is Test {
 
     function test_receiptEventAndProvenanceSurviveTransfers() public {
         uint256 id = _source(art, alice);
+        _attest(hook, alice, 6, 125, REPLAY);
         vm.expectEmit(true, true, true, true, address(hook));
-        emit MasterScoreboardHook.ScoreboardMinted(1, alice, REPLAY, 6, 125, "ein:run", address(art), id);
+        emit ScoreboardHook.ScoreboardMinted(1, alice, REPLAY, 6, 125, "ein:run", address(art), id);
         vm.prank(alice);
         assertEq(hook.scoreboardMint(6, 125, REPLAY, "ein:run", address(art), id), 1);
         assertEq(art.ownerOf(id), alice);
@@ -78,7 +83,7 @@ contract ScoreboardTest is Test {
         assertEq(hook.bestScore(bob), 0);
         assertEq(hook.bestScore(alice), 125);
         assertEq(hook.tokenURI(1), "ein:run");
-        MasterScoreboardHook.Receipt memory receipt = hook.receiptOf(1);
+        ScoreboardHook.Receipt memory receipt = hook.receiptOf(1);
         assertEq(receipt.player, alice);
         assertEq(receipt.level, 6);
         assertEq(receipt.score, 125);
@@ -87,7 +92,7 @@ contract ScoreboardTest is Test {
         assertEq(receipt.sourceCollection, address(art));
         assertEq(receipt.sourceTokenId, id);
 
-        vm.expectRevert(MasterScoreboardHook.SourceAlreadyRedeemed.selector);
+        vm.expectRevert(ScoreboardHook.SourceAlreadyRedeemed.selector);
         vm.prank(bob);
         hook.scoreboardMint(1, 200, OTHER, "ein:other", address(art), id);
         assertEq(hook.totalSupply(), 1);
@@ -98,10 +103,12 @@ contract ScoreboardTest is Test {
         uint256 a = _source(art, alice);
         uint256 b = _source(sound, bob);
         assertEq(a, b);
+        _attest(hook, alice, 1, 5, REPLAY);
+        _attest(hook, bob, 1, 0, OTHER);
         vm.prank(alice);
         hook.scoreboardMint(1, 5, REPLAY, "a", address(art), a);
         vm.startPrank(bob);
-        vm.expectRevert(MasterScoreboardHook.ReplayAlreadyUsed.selector);
+        vm.expectRevert(ScoreboardHook.ReplayAlreadyUsed.selector);
         hook.scoreboardMint(6, 99, REPLAY, "b", address(sound), b);
         assertEq(hook.sourceReceipt(address(sound), b), 0);
         assertEq(hook.qualifiedCount(), 1);
@@ -117,6 +124,7 @@ contract ScoreboardTest is Test {
 
     function test_operatorCannotRedeemButNewOwnerCan() public {
         uint256 id = _source(sound, alice);
+        _attest(hook, bob, 3, 10, REPLAY);
         vm.prank(alice);
         sound.approve(bob, id);
         vm.startPrank(bob);
@@ -133,6 +141,7 @@ contract ScoreboardTest is Test {
     function test_rejectsUnregisteredAndNonexistentTokens() public {
         MockArtRung other = new MockArtRung();
         uint256 id = _source(other, alice);
+        _attest(hook, alice, 1, 10, REPLAY);
         vm.startPrank(alice);
         vm.expectRevert(abi.encodeWithSelector(HouseCollections.UnregisteredCollection.selector, address(other)));
         hook.scoreboardMint(1, 10, REPLAY, "p", address(other), id);
@@ -149,13 +158,14 @@ contract ScoreboardTest is Test {
 
     function test_rejectsEmptyHashAndInvalidPointerByteLengths() public {
         uint256 id = _source(art, alice);
+        _attest(hook, alice, 1, 100, REPLAY);
         vm.startPrank(alice);
-        vm.expectRevert(MasterScoreboardHook.EmptyReplayHash.selector);
+        vm.expectRevert(ScoreboardHook.EmptyReplayHash.selector);
         hook.scoreboardMint(1, 100, bytes32(0), "p", address(art), id);
-        vm.expectRevert(MasterScoreboardHook.InvalidPointerLength.selector);
+        vm.expectRevert(ScoreboardHook.InvalidPointerLength.selector);
         hook.scoreboardMint(1, 100, REPLAY, "", address(art), id);
         string memory pointer = string.concat(string(new bytes(254)), unicode"ñ");
-        vm.expectRevert(MasterScoreboardHook.InvalidPointerLength.selector);
+        vm.expectRevert(ScoreboardHook.InvalidPointerLength.selector);
         hook.scoreboardMint(1, 100, REPLAY, string.concat(pointer, "!"), address(art), id);
         assertEq(hook.totalSupply(), 0);
         hook.scoreboardMint(1, 100, REPLAY, pointer, address(art), id);
@@ -165,10 +175,13 @@ contract ScoreboardTest is Test {
 
     function test_levelOutsideOneThroughSixCannotConsumeSource() public {
         uint256 id = _source(art, alice);
+        _attest(hook, alice, 0, 10, REPLAY);
+        _attest(hook, alice, 7, 10, REPLAY);
+        _attest(hook, alice, 6, 10, REPLAY);
         vm.startPrank(alice);
-        vm.expectRevert(MasterScoreboardHook.InvalidLevel.selector);
+        vm.expectRevert(ScoreboardHook.InvalidLevel.selector);
         hook.scoreboardMint(0, 10, REPLAY, "p", address(art), id);
-        vm.expectRevert(MasterScoreboardHook.InvalidLevel.selector);
+        vm.expectRevert(ScoreboardHook.InvalidLevel.selector);
         hook.scoreboardMint(7, 10, REPLAY, "p", address(art), id);
         hook.scoreboardMint(6, 10, REPLAY, "p", address(art), id);
         vm.stopPrank();
@@ -178,16 +191,20 @@ contract ScoreboardTest is Test {
 
     function test_noEthAccepted() public {
         uint256 id = _source(art, alice);
+        _attest(hook, alice, 1, 1, REPLAY);
         bytes memory data = abi.encodeCall(hook.scoreboardMint, (1, 1, REPLAY, "p", address(art), id));
         vm.deal(alice, 3);
         vm.startPrank(alice);
         (bool minted,) = address(hook).call{value: 1}(data);
         (bool sentToHook,) = address(hook).call{value: 1}("");
         (bool sentToCounter,) = address(counter).call{value: 1}("");
-        vm.stopPrank();
         assertFalse(minted || sentToHook || sentToCounter);
         assertEq(hook.totalSupply(), 0);
         assertEq(alice.balance, 3);
+        // The same call without value is accepted, so the value was the only reason.
+        (minted,) = address(hook).call(data);
+        vm.stopPrank();
+        assertTrue(minted);
     }
 
     function test_counterRejectsDirectCallsIncludingAuthority() public {
@@ -211,6 +228,8 @@ contract ScoreboardTest is Test {
         vm.stopPrank();
         uint256 a = _source(art, alice);
         uint256 b = _source(art, bob);
+        _attest(hook, alice, 1, 1, REPLAY);
+        _attest(hook, bob, 6, 2, OTHER);
         vm.prank(alice);
         assertEq(hook.scoreboardMint(1, 1, REPLAY, "p", address(art), a), 100_000);
         assertEq(hook.ownerOf(100_000), alice);
@@ -233,12 +252,14 @@ contract ScoreboardTest is Test {
         uint8 level = 1 + rawLevel % 6;
         uint256 id = _source(art, alice);
         uint256 second = _source(sound, bob);
+        _attest(hook, alice, level, score, replay);
+        _attest(hook, bob, 1, 0, OTHER);
         vm.prank(alice);
         hook.scoreboardMint(level, score, replay, "p", address(art), id);
-        vm.expectRevert(MasterScoreboardHook.SourceAlreadyRedeemed.selector);
+        vm.expectRevert(ScoreboardHook.SourceAlreadyRedeemed.selector);
         vm.prank(alice);
         hook.scoreboardMint(1, 0, OTHER, "different", address(art), id);
-        vm.expectRevert(MasterScoreboardHook.ReplayAlreadyUsed.selector);
+        vm.expectRevert(ScoreboardHook.ReplayAlreadyUsed.selector);
         vm.prank(bob);
         hook.scoreboardMint(6, 1, replay, "q", address(sound), second);
         assertEq(hook.totalSupply(), 1);
@@ -255,9 +276,10 @@ contract ScoreboardTest is Test {
         uint256 id = _source(art, alice);
         bool validLevel = level >= 1 && level <= 6;
         bool validPointer = size > 0 && size <= 256;
+        _attest(hook, alice, level, 1, REPLAY);
         vm.startPrank(alice);
-        if (!validLevel) vm.expectRevert(MasterScoreboardHook.InvalidLevel.selector);
-        else if (!validPointer) vm.expectRevert(MasterScoreboardHook.InvalidPointerLength.selector);
+        if (!validLevel) vm.expectRevert(ScoreboardHook.InvalidLevel.selector);
+        else if (!validPointer) vm.expectRevert(ScoreboardHook.InvalidPointerLength.selector);
         hook.scoreboardMint(level, 1, REPLAY, pointer, address(art), id);
         vm.stopPrank();
         assertEq(hook.totalSupply(), validLevel && validPointer ? 1 : 0);
@@ -269,6 +291,7 @@ contract ScoreboardTest is Test {
         for (uint8 level = 1; level <= 6; ++level) {
             uint256 score = scores[level - 1];
             uint256 id = _source(art, alice);
+            _attest(hook, alice, level, score, keccak256(abi.encode(level, score)));
             vm.prank(alice);
             hook.scoreboardMint(level, score, keccak256(abi.encode(level, score)), "run", address(art), id);
             if (level == 1 || score > highest) {

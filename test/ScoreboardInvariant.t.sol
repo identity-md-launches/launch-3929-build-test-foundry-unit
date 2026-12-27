@@ -2,7 +2,9 @@
 pragma solidity 0.8.26;
 
 import {Test} from "forge-std/Test.sol";
-import {MasterScoreboardHook} from "../src/MasterScoreboardHook.sol";
+import {HouseCollections} from "../src/HouseCollections.sol";
+import {ScoreboardHook} from "../src/MasterScoreboardHook.sol";
+import {RehearsalHook, RehearsalKey} from "../script/DeploySepolia.s.sol";
 import {MockArtRung, MockSoundRung, MockRung} from "../src/mocks/MockRungs.sol";
 
 uint256 constant FIXED_PLAYERS = 2996;
@@ -10,7 +12,7 @@ uint256 constant CONTESTED = 4;
 uint256 constant PLAYERS = 9;
 
 /// @dev Keep a receipt journal and rank the players by pairwise comparison, independent of the heap.
-contract ScoreActions is Test {
+contract ScoreActions is Test, RehearsalKey {
     struct Entry {
         address player;
         address owner;
@@ -21,14 +23,14 @@ contract ScoreActions is Test {
         uint8 level;
     }
 
-    MasterScoreboardHook private immutable board;
+    ScoreboardHook private immutable board;
     MockRung private immutable art;
     MockRung private immutable sound;
     Entry[] private journal;
     uint256[PLAYERS] private scores;
     uint256[PLAYERS] private bestIds;
 
-    constructor(MasterScoreboardHook board_, MockRung art_, MockRung sound_) {
+    constructor(ScoreboardHook board_, MockRung art_, MockRung sound_) {
         board = board_;
         art = art_;
         sound = sound_;
@@ -49,6 +51,7 @@ contract ScoreActions is Test {
         bytes32 replay = keccak256(abi.encode("play", player, expectedId));
         vm.startPrank(player);
         uint256 token = rung.mint();
+        _attest(board, player, level, score, replay);
         uint256 id = board.scoreboardMint(level, score, replay, "ein:move", address(rung), token);
         vm.stopPrank();
         assertEq(id, expectedId);
@@ -76,17 +79,31 @@ contract ScoreActions is Test {
             address other = _player((seed % PLAYERS + 1) % PLAYERS);
             vm.startPrank(other);
             uint256 fresh = sound.mint();
-            vm.expectRevert(MasterScoreboardHook.ReplayAlreadyUsed.selector);
+            vm.expectRevert(ScoreboardHook.ReplayAlreadyUsed.selector);
             board.scoreboardMint(6, type(uint256).max, entry.replay, "copy", address(sound), fresh);
             vm.stopPrank();
             assertEq(board.sourceReceipt(address(sound), fresh), 0);
         } else {
             bytes32 fresh = keccak256(abi.encode("duplicate", seed));
             vm.prank(entry.player);
-            vm.expectRevert(MasterScoreboardHook.SourceAlreadyRedeemed.selector);
+            vm.expectRevert(ScoreboardHook.SourceAlreadyRedeemed.selector);
             board.scoreboardMint(1, type(uint256).max, fresh, "redo", entry.collection, entry.token);
             assertEq(board.replayReceipt(fresh), 0);
         }
+    }
+
+    /// @dev A source owner with no attestation, or with one issued to another wallet, changes nothing.
+    function spam(uint256 seed, uint256 points, bool copyPending) external {
+        address player = _player(seed % PLAYERS);
+        bytes32 replay = keccak256(abi.encode("spam", seed, points, journal.length));
+        if (copyPending) _attest(board, _player((seed % PLAYERS + 1) % PLAYERS), 6, points, replay);
+        vm.startPrank(player);
+        uint256 fresh = sound.mint();
+        vm.expectRevert(HouseCollections.ScoreNotAttested.selector);
+        board.scoreboardMint(6, points, replay, "spam", address(sound), fresh);
+        vm.stopPrank();
+        assertEq(board.replayReceipt(replay), 0);
+        assertEq(board.sourceReceipt(address(sound), fresh), 0);
     }
 
     function checkJournal() external view {
@@ -98,7 +115,7 @@ contract ScoreActions is Test {
             assertEq(board.ownerOf(id), entry.owner);
             assertEq(board.replayReceipt(entry.replay), id);
             assertEq(board.sourceReceipt(entry.collection, entry.token), id);
-            MasterScoreboardHook.Receipt memory receipt = board.receiptOf(id);
+            ScoreboardHook.Receipt memory receipt = board.receiptOf(id);
             assertEq(receipt.player, entry.player);
             assertEq(receipt.score, entry.score);
             assertEq(receipt.level, entry.level);
@@ -138,8 +155,8 @@ contract ScoreActions is Test {
     }
 }
 
-contract ScoreboardInvariantTest is Test {
-    MasterScoreboardHook private board;
+contract ScoreboardInvariantTest is Test, RehearsalKey {
+    ScoreboardHook private board;
     MockArtRung private art;
     ScoreActions private actions;
     mapping(address => bool) private seen;
@@ -147,21 +164,23 @@ contract ScoreboardInvariantTest is Test {
     function setUp() public {
         art = new MockArtRung();
         MockSoundRung sound = new MockSoundRung();
-        board = new MasterScoreboardHook(address(art), address(sound));
+        board = new RehearsalHook(vm.addr(REHEARSAL_KEY), address(art), address(sound));
         // Fill all but four real slots above every randomized score. No reduced-cap implementation.
         for (uint256 i; i < FIXED_PLAYERS; ++i) {
             bytes32 replay = keccak256(abi.encode("fixed player", i));
             address player = address(bytes20(replay));
             vm.startPrank(player);
             uint256 token = art.mint();
+            _attest(board, player, 1, 100 + i, replay);
             board.scoreboardMint(1, 100 + i, replay, "ein:fixed", address(art), token);
             vm.stopPrank();
         }
         actions = new ScoreActions(board, art, sound);
-        bytes4[] memory selectors = new bytes4[](3);
+        bytes4[] memory selectors = new bytes4[](4);
         selectors[0] = ScoreActions.play.selector;
         selectors[1] = ScoreActions.moveReceipt.selector;
         selectors[2] = ScoreActions.attemptDuplicate.selector;
+        selectors[3] = ScoreActions.spam.selector;
         targetSelector(FuzzSelector(address(actions), selectors));
         targetContract(address(actions));
     }
@@ -206,6 +225,7 @@ contract ScoreboardInvariantTest is Test {
         vm.startPrank(player);
         uint256 token = art.mint();
         bytes32 replay = keccak256(abi.encode(player, token));
+        _attest(board, player, 1, score, replay);
         uint256 beforeCall = gasleft();
         board.scoreboardMint(1, score, replay, string(pointer), address(art), token);
         used = beforeCall - gasleft();

@@ -5,7 +5,8 @@ import {Test} from "forge-std/Test.sol";
 import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {HouseCollections} from "../src/HouseCollections.sol";
-import {MasterScoreboardHook} from "../src/MasterScoreboardHook.sol";
+import {MasterScoreboardHook, ScoreboardHook} from "../src/MasterScoreboardHook.sol";
+import {RehearsalHook} from "../script/DeploySepolia.s.sol";
 import {MockArtRung, MockSoundRung} from "../src/mocks/MockRungs.sol";
 
 /// @dev Exercise the deployed registry logic with a local signer, separately from the fixed launch key.
@@ -117,10 +118,12 @@ contract HouseCollectionsTest is Test {
     }
 
     function test_sourceTokenZeroHasOneRedemption() public {
-        MasterScoreboardHook hook = new MasterScoreboardHook(art, extra);
+        ScoreboardHook hook = new RehearsalHook(issuer, art, extra);
+        bytes32 digest = hook.scoreDigest(player, 6, type(uint256).max, keccak256("first"));
+        hook.attestScore(player, 6, type(uint256).max, keccak256("first"), _certificate(digest));
         vm.startPrank(player);
         hook.scoreboardMint(6, type(uint256).max, keccak256("first"), "p", extra, 0);
-        vm.expectRevert(MasterScoreboardHook.SourceAlreadyRedeemed.selector);
+        vm.expectRevert(ScoreboardHook.SourceAlreadyRedeemed.selector);
         hook.scoreboardMint(2, 1, keccak256("second"), "q", extra, 0);
         vm.stopPrank();
         assertEq(hook.bestScore(player), type(uint256).max);

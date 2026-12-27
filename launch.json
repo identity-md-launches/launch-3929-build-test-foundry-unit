@@ -1,0 +1,21 @@
+{
+  "kind": "evm_contracts",
+  "contracts": [
+    {
+      "contract": "MockArtRung",
+      "constructorArgs": []
+    },
+    {
+      "contract": "MockSoundRung",
+      "constructorArgs": []
+    },
+    {
+      "contract": "MasterScoreboardHook",
+      "constructorArgs": [
+        "$contract:MockArtRung",
+        "$contract:MockSoundRung"
+      ]
+    }
+  ],
+  "notes": "On Sepolia, MasterScoreboardHook registers both public mock ERC-721 collections and creates its own MasterCountNFT counter, available through masterNFT(). Only the hook can increment it. The fixed authority 0x293a101C65A367263141E0F354f1c6fCD190CEf3 can certify additional collections. The hook issues up to 100,000 Master Scoreboard Counter (MCOUNT) receipts for 0 ETH. It checks source ownership and rejects reused replay hashes and collection/token ID pairs. Players supply scores, and replay verification is off-chain. GAME_LEADERS qualification is limited to 3,000 wallets with one slot each."
+}

@@ -6,15 +6,16 @@ import {IERC721Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.s
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {IERC721Receiver} from "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 import {MasterCountNFT} from "../src/MasterCountNFT.sol";
-import {MasterScoreboardHook} from "../src/MasterScoreboardHook.sol";
+import {ScoreboardHook} from "../src/MasterScoreboardHook.sol";
+import {RehearsalHook, RehearsalKey} from "../script/DeploySepolia.s.sol";
 import {TopScorers} from "../src/TopScorers.sol";
 import {MockArtRung, MockSoundRung} from "../src/mocks/MockRungs.sol";
 import {WalletGas} from "./WalletGas.sol";
 
-contract QualificationBoundaryTest is WalletGas, IERC721Receiver {
+contract QualificationBoundaryTest is WalletGas, RehearsalKey, IERC721Receiver {
     MockArtRung private art;
     MockSoundRung private sound;
-    MasterScoreboardHook private hook;
+    ScoreboardHook private hook;
     address private early;
     address private late;
     bool private refuse;
@@ -23,7 +24,7 @@ contract QualificationBoundaryTest is WalletGas, IERC721Receiver {
         vm.chainId(11_155_111);
         art = new MockArtRung();
         sound = new MockSoundRung();
-        hook = new MasterScoreboardHook(address(art), address(sound));
+        hook = new RehearsalHook(vm.addr(REHEARSAL_KEY), address(art), address(sound));
         early = makeAddr("early zero");
         late = makeAddr("late zero");
         this.fillBoard();
@@ -45,9 +46,12 @@ contract QualificationBoundaryTest is WalletGas, IERC721Receiver {
     }
 
     function _play(address player, uint256 score) private returns (uint256 receipt) {
+        uint256 id = art.totalSupply() + 1;
+        bytes32 replay = keccak256(abi.encode(player, id));
+        _attest(hook, player, 1, score, replay);
         vm.startPrank(player);
-        uint256 id = art.mint();
-        receipt = hook.scoreboardMint(1, score, keccak256(abi.encode(player, id)), "a", address(art), id);
+        assertEq(art.mint(), id);
+        receipt = hook.scoreboardMint(1, score, replay, "a", address(art), id);
         vm.stopPrank();
     }
 
@@ -122,6 +126,7 @@ contract QualificationBoundaryTest is WalletGas, IERC721Receiver {
         assertFalse(hook.isQualifiedTopScorer(address(this)));
         uint256 token = sound.mint();
         bytes32 replay = keccak256("new best");
+        _attest(hook, address(this), 6, 20, replay);
         refuse = true;
         vm.expectRevert(abi.encodeWithSelector(IERC721Errors.ERC721InvalidReceiver.selector, address(this)));
         hook.scoreboardMint(6, 20, replay, "s", address(sound), token);
@@ -151,7 +156,7 @@ contract QualificationBoundaryTest is WalletGas, IERC721Receiver {
         vm.expectEmit(address(hook));
         emit TopScorers.QualificationChanged(address(this), true);
         vm.expectEmit(address(hook));
-        emit MasterScoreboardHook.ScoreboardMinted(next, address(this), replay, 6, 20, "s", address(sound), token);
+        emit ScoreboardHook.ScoreboardMinted(next, address(this), replay, 6, 20, "s", address(sound), token);
         vm.expectEmit(counter);
         emit MasterCountNFT.CountIncremented(next);
         vm.expectEmit(address(hook));

@@ -4,12 +4,13 @@ pragma solidity 0.8.26;
 import {Test} from "forge-std/Test.sol";
 import {IERC721Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {HouseCollections} from "../src/HouseCollections.sol";
-import {MasterScoreboardHook} from "../src/MasterScoreboardHook.sol";
+import {ScoreboardHook} from "../src/MasterScoreboardHook.sol";
+import {RehearsalHook, RehearsalKey} from "../script/DeploySepolia.s.sol";
 import {MockArtRung, MockSoundRung, MockRung} from "../src/mocks/MockRungs.sol";
 
 /// @dev Track both sides of redemption from issuance. Owners are indices in the same four-wallet
 /// population, so every balance on all three ERC-721 ledgers can be reconstructed after each call.
-contract LedgerActions is Test {
+contract LedgerActions is Test, RehearsalKey {
     struct Source {
         uint256 rung;
         uint256 tokenId;
@@ -23,14 +24,14 @@ contract LedgerActions is Test {
         address approved;
     }
 
-    MasterScoreboardHook private immutable hook;
+    ScoreboardHook private immutable hook;
     MockRung[2] private rungs;
     address[4] private players;
     uint256[2] private issued;
     Source[] private sources;
     TrackedReceipt[] private receipts;
 
-    constructor(MasterScoreboardHook hook_, MockRung art, MockRung sound) {
+    constructor(ScoreboardHook hook_, MockRung art, MockRung sound) {
         hook = hook_;
         rungs = [art, sound];
         players = [makeAddr("Ada"), makeAddr("Ben"), makeAddr("Cal"), makeAddr("Dee")];
@@ -56,7 +57,7 @@ contract LedgerActions is Test {
             // Changing hands must never refresh a spent source, even if the receipt also moved.
             bytes32 fresh = _replay(receipts.length + 1);
             vm.prank(players[next]);
-            vm.expectRevert(MasterScoreboardHook.SourceAlreadyRedeemed.selector);
+            vm.expectRevert(ScoreboardHook.SourceAlreadyRedeemed.selector);
             hook.scoreboardMint(1, 1, fresh, "retry", address(rung), s.tokenId);
             assertEq(hook.replayReceipt(fresh), 0);
         }
@@ -78,6 +79,8 @@ contract LedgerActions is Test {
         bytes32 fresh = _replay(receipts.length + 1);
         vm.prank(owner);
         rung.setApprovalForAll(operator, true);
+        // Even with a run signed for the operator, an approved operator is not the source owner.
+        _attest(hook, operator, 6, 100, fresh);
         vm.prank(operator, owner);
         vm.expectRevert(HouseCollections.NotSourceOwner.selector);
         hook.scoreboardMint(6, 100, fresh, "operator", address(rung), s.tokenId);
@@ -93,12 +96,35 @@ contract LedgerActions is Test {
     function redeem(uint256 pick, uint8 rawLevel, uint256 score) external {
         Source storage s = _unspent(pick);
         uint256 id = receipts.length + 1;
+        uint8 level = 1 + rawLevel % 6;
+        _attest(hook, players[s.owner], level, score, _replay(id));
         vm.prank(players[s.owner]);
-        uint256 actual =
-            hook.scoreboardMint(1 + rawLevel % 6, score, _replay(id), "ein:ledger", address(rungs[s.rung]), s.tokenId);
+        uint256 actual = hook.scoreboardMint(level, score, _replay(id), "ein:ledger", address(rungs[s.rung]), s.tokenId);
         assertEq(actual, id);
         s.receiptId = id;
         receipts.push(TrackedReceipt(s.owner, s.owner, address(0)));
+    }
+
+    /// @dev The owner of an unspent source sends a run nobody signed for them: either a self-chosen
+    ///      score, a signed run raised by one point, or a run the direct key signed for another wallet.
+    function unsignedAttempt(uint256 pick, uint256 score, uint256 mode, uint256 offset) external {
+        Source storage s = _unspent(pick);
+        address owner = players[s.owner];
+        bytes32 fresh = _replay(receipts.length + 1);
+        score = bound(score, 0, type(uint256).max - 1);
+        mode %= 3;
+        if (mode == 1) {
+            _attest(hook, owner, 3, score, fresh);
+            ++score;
+        } else if (mode == 2) {
+            address author = players[(s.owner + bound(offset, 1, players.length - 1)) % players.length];
+            _attest(hook, author, 3, score, fresh);
+        }
+        vm.prank(owner);
+        vm.expectRevert(HouseCollections.ScoreNotAttested.selector);
+        hook.scoreboardMint(3, score, fresh, "unsigned", address(rungs[s.rung]), s.tokenId);
+        assertEq(hook.replayReceipt(fresh), 0);
+        assertEq(hook.sourceReceipt(address(rungs[s.rung]), s.tokenId), 0);
     }
 
     function approveReceipt(uint256 pick, uint256 offset, bool revoke) external {
@@ -186,20 +212,20 @@ contract LedgerActions is Test {
     }
 }
 
-contract LedgerInvariantTest is Test {
+contract LedgerInvariantTest is Test, RehearsalKey {
     LedgerActions private actions;
 
     function setUp() public {
         vm.chainId(11_155_111);
         MockArtRung art = new MockArtRung();
         MockSoundRung sound = new MockSoundRung();
-        MasterScoreboardHook hook = new MasterScoreboardHook(address(art), address(sound));
+        ScoreboardHook hook = new RehearsalHook(vm.addr(REHEARSAL_KEY), address(art), address(sound));
         actions = new LedgerActions(hook, art, sound);
         // Both collections start at token 1, with one spent and one still redeemable.
         actions.mintSource(0, false);
         actions.mintSource(1, true);
         actions.redeem(0, 0, 0);
-        bytes4[] memory selectors = new bytes4[](7);
+        bytes4[] memory selectors = new bytes4[](8);
         selectors[0] = actions.mintSource.selector;
         selectors[1] = actions.transferSource.selector;
         selectors[2] = actions.redeem.selector;
@@ -207,6 +233,7 @@ contract LedgerInvariantTest is Test {
         selectors[4] = actions.approveReceipt.selector;
         selectors[5] = actions.transferReceipt.selector;
         selectors[6] = actions.unauthorizedTransfer.selector;
+        selectors[7] = actions.unsignedAttempt.selector;
         targetContract(address(actions));
         targetSelector(FuzzSelector(address(actions), selectors));
     }
